@@ -24,9 +24,10 @@ jobs:
         run: |
           $expected = '2c79b964d7799eef87dc4c94451d9b6f638dc7eb'
           $actual = (git rev-parse HEAD).Trim()
-          if ($actual -ne $expected -and (git rev-list --max-count=1 HEAD^).Trim() -ne $expected) {
-            throw "Unexpected source revision: $actual"
-          }
+          git merge-base --is-ancestor $expected HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Official v0.6.2 baseline is not an ancestor: $actual" }
+          git diff --exit-code $expected HEAD -- adapters/kelvaroq/vise_kelvaroq_hook.cpp
+          if ($LASTEXITCODE -ne 0) { throw 'Official adapter source has changed' }
           Write-Host "Source baseline: $expected"
 
       - name: Build adapter with MSVC
