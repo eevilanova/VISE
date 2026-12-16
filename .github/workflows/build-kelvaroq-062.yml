@@ -1,0 +1,65 @@
+name: Build VISE 0.6.2 Kelvaroq adapter
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  adapter:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pinned source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify source commit
+        shell: pwsh
+        run: |
+          $expected = '2c79b964d7799eef87dc4c94451d9b6f638dc7eb'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($actual -ne $expected -and (git rev-list --max-count=1 HEAD^).Trim() -ne $expected) {
+            throw "Unexpected source revision: $actual"
+          }
+          Write-Host "Source baseline: $expected"
+
+      - name: Build adapter with MSVC
+        shell: pwsh
+        run: |
+          $src = 'adapters/kelvaroq/vise_kelvaroq_hook.cpp'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC not available' }
+          $devcmd = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          if (!(Test-Path $devcmd)) { throw "Cannot find $devcmd" }
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          $bat = "@echo off`r`ncall `"$devcmd`" >nul`r`ncl /nologo /std:c++20 /EHsc /O2 /W4 /LD /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /Fedist\vise_kelvaroq_hook.dll /Fodist\vise_kelvaroq_hook.obj $src /link /MACHINE:X64`r`n"
+          Set-Content -LiteralPath 'build-adapter.cmd' -Value $bat -Encoding Ascii
+          cmd /c build-adapter.cmd
+          if ($LASTEXITCODE -ne 0) { throw "MSVC compilation failed: $LASTEXITCODE" }
+          if (!(Test-Path 'dist/vise_kelvaroq_hook.dll')) { throw 'Missing DLL' }
+
+      - name: Verify DLL architecture and callback
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $bat = "@echo off`r`ncall `"$(Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat')`" >nul`r`ndumpbin /headers dist\vise_kelvaroq_hook.dll > dist\headers.txt`r`ndumpbin /exports dist\vise_kelvaroq_hook.dll > dist\exports.txt`r`n"
+          Set-Content -LiteralPath 'verify-adapter.cmd' -Value $bat -Encoding Ascii
+          cmd /c verify-adapter.cmd
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
+          if (-not (Select-String -Path 'dist/headers.txt' -Pattern '8664 machine \(x64\)' -Quiet)) { throw 'Not an x64 PE binary' }
+          if (-not (Select-String -Path 'dist/exports.txt' -Pattern 'kelvaroq_on_title_mapped' -Quiet)) { throw 'Missing Kelvaroq callback export' }
+          Get-FileHash 'dist/vise_kelvaroq_hook.dll' -Algorithm SHA256 | Format-List
+          Remove-Item 'dist/headers.txt','dist/exports.txt'
+
+      - name: Publish compiled adapter
+        uses: actions/upload-artifact@v4
+        with:
+          name: vise-kelvaroq-hook-v0.6.2-x64
+          path: dist/vise_kelvaroq_hook.dll
+          if-no-files-found: error
+          retention-days: 7
